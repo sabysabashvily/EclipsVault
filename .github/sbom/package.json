@@ -2,8 +2,11 @@
   "name": "eclipsvault-sbom-tools",
   "version": "0.0.0",
   "private": true,
-  "description": "The CycloneDX npm tool sbom.sh runs, locked and audited because the release attests what it writes.",
+  "description": "The CycloneDX npm tool sbom.sh runs and the JSON schema validator it checks its output with, locked and audited because the release attests what it writes.",
   "dependencies": {
-    "@cyclonedx/cyclonedx-npm": "7.0.1"
+    "@cyclonedx/cyclonedx-npm": "7.0.1",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "ajv-formats-draft2019": "1.6.1"
   }
 }
