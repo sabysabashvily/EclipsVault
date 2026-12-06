@@ -8,6 +8,29 @@ file, tests and commit messages included, and the code-review Standards axis che
 
 ## Build and test
 
+- In the owner's Mac workspace there is no local Docker. Keep the checkout and implementation on the
+  Mac and run Docker-backed commands on a remote Linux Docker host through `scripts/on-acer.sh`.
+  Give delegates the same instruction. For example,
+  `scripts/on-acer.sh scripts/check.sh integration 'FullyQualifiedName~PostgresDynamicSecretTests'`
+  runs the focused integration suite, and `scripts/on-acer.sh scripts/check.sh e2e <spec>...` runs
+  browser tests. Run `scripts/on-acer.sh --probe` to check the connection. Treat an unavailable
+  host as a blocker for container-backed work.
+- The runner reads the host from `ECLIPSVAULT_DOCKER_SSH_TARGET` (`user@machine`, set locally and
+  never committed). On macOS it needs Tailscale's Standalone build: the App Store and TestFlight
+  builds refuse `tailscale ssh`. It first confirms over Tailscale SSH that the machine's hostname
+  matches and that it runs rootless Docker with loopback publishing; only then does it send the tracked
+  working-tree files to a temporary directory there. It refuses a tracked file under a symlinked
+  folder. Use `git add -N -- <file>` to include a new source file in the run. The temporary
+  directory is removed on completion. The checkout is archived on the Mac before the run starts, so a
+  failed listing or archive stops the run. Browser runs write their evidence to `logs/e2e/` (the
+  runner sets `E2E_EVIDENCE_DIR`; leave it alone there). When the command fails, the host saves
+  `logs/` and the default browser evidence folders before removing the temporary directory, and the
+  Mac fetches them into the ignored, owner-only `logs/acer/<run>/`. The host's copy stays private and
+  is deleted by the first run after it is 7 days old.
+- The host needs `~/.config/eclipsvault/docker-host.sh`, which the runner sources before each run.
+  It must export `DOCKER_HOST` as the rootless engine's `unix://` socket, set
+  `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE` to the same socket path, and put a .NET 10 SDK and the
+  `.nvmrc` Node version on `PATH`. It may also point NuGet and npm caches at persistent folders.
 - The solution file is `EclipsVault.slnx`. There is no `.sln`.
 - Restore: `dotnet restore --locked-mode`. It fails when a `packages.lock.json` is stale; regenerate the
   lock files whenever you change `Directory.Packages.props`.
@@ -78,6 +101,12 @@ version in its `.nvmrc`.
   `overrides`. The finding itself stays visible: never suppress it or lower the audit level.
 
 ## Browser end-to-end tests
+
+In the owner's Mac workspace, run these on the Docker host instead:
+`scripts/on-acer.sh scripts/check.sh e2e [spec ...]` for the suite, and
+`scripts/on-acer.sh bash -c 'cd EclipsVault.AngularUi && npm ci --ignore-scripts && npm run e2e:verify-guards'`
+for the guard probes. The runner sets disposable `Seed__AdminPassword` and `ECLIPSVAULT_KEK` for
+both. The steps below are for the machine that has Docker.
 
 Run in `EclipsVault.AngularUi` on the Node version in `.nvmrc`. Needs Docker Engine with Compose,
 Linux containers (SQL Server uses `linux/amd64`, including emulation on Apple Silicon), and Chromium:
