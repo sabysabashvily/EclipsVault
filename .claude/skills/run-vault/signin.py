@@ -78,6 +78,18 @@ def totp(secret):
 KNOWN_PROBLEMS = ("code_invalid", "sign_in_expired", "sign_in_failed", "sign_in_restarted")
 
 
+LOOPBACK = ("localhost", "127.0.0.1", "::1")
+
+
+class LoopbackRedirects(urllib.request.HTTPRedirectHandler):
+    # The sign-in API never redirects, and a redirect off loopback would carry the request token
+    # away, so only a GET may follow one, and only to loopback.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if req.get_method() != "GET" or urllib.parse.urlsplit(newurl).hostname not in LOOPBACK:
+            raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def is_base32(value):
     try:
         return bool(base64.b32decode(value, casefold=False))
@@ -88,7 +100,7 @@ def is_base32(value):
 def problem_code(body):
     try:
         code = json.loads(body).get("code")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return ""
     return f" ({code})" if code in KNOWN_PROBLEMS else ""
 
@@ -104,11 +116,11 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9._@-]+", username):
         sys.exit(f"Refusing an unusual username: {username!r}")
     # Certificate checks are off only for a loopback vault, whose dev certificate is self-signed.
-    if urllib.parse.urlsplit(BASE).hostname not in ("localhost", "127.0.0.1", "::1"):
+    if urllib.parse.urlsplit(BASE).hostname not in LOOPBACK:
         sys.exit(f"Refusing {BASE}: this script is for a local vault only.")
     jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(jar),
+        urllib.request.HTTPCookieProcessor(jar), LoopbackRedirects(),
         urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
 
     def post(path, body, field, valid):
@@ -158,9 +170,11 @@ def main():
 
 # Whatever else goes wrong ends in one line naming the exception's type: its message or a traceback
 # could quote a response. http.cookiejar reports a cookie it cannot parse as a warning that holds a
-# traceback, so warnings are off.
-warnings.simplefilter("ignore")
+# traceback, so that warning is off.
+warnings.filterwarnings("ignore", message="http.cookiejar bug")
 try:
     main()
+except KeyboardInterrupt:
+    sys.exit(130)
 except Exception as error:
     sys.exit(f"Sign-in failed unexpectedly ({type(error).__name__}).")
