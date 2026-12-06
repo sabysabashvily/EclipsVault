@@ -69,6 +69,15 @@ def totp(secret):
     return f"{(struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7fffffff) % 1000000:06d}"
 
 
+def problem_code(body):
+    # Only the problem's code, a fixed slug such as sign_in_failed: other fields could quote input.
+    try:
+        code = json.loads(body).get("code")
+    except (ValueError, AttributeError):
+        return ""
+    return f" ({code})" if isinstance(code, str) and re.fullmatch(r"[a-z_]+", code) else ""
+
+
 def main():
     username, jar_path = sys.argv[1:3]
     # These checks come before the sign-in, so a mistake spends none of its throttle budget.
@@ -88,8 +97,8 @@ def main():
         urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
 
     def post(path, body=None):
-        # The UI API checks the RequestVerificationToken header against the latest XSRF-TOKEN cookie,
-        # which the password step replaces.
+        # XSRF-TOKEN carries the request token the vault expects in this header; the password step
+        # issues a new one for the pending sign-in, so it is read again for every POST.
         token = next((c.value for c in jar if c.name == "XSRF-TOKEN"), "")
         request = urllib.request.Request(BASE + path, data=json.dumps(body or {}).encode(), method="POST",
                                          headers={"Content-Type": "application/json", "RequestVerificationToken": token})
@@ -97,9 +106,8 @@ def main():
             with opener.open(request) as response:
                 return json.load(response)
         except urllib.error.HTTPError as error:
-            # A problem's title never quotes the password or the code.
-            title = json.loads(error.read() or b"{}").get("title", "")
-            sys.exit(f"{path} answered {error.code}: {title}")
+            sys.exit(f"{path} answered {error.code}{problem_code(error.read())}"
+                     + (": the sign-in throttle; wait 2 minutes or restart the vault" if error.code == 429 else ""))
 
     opener.open(BASE + "/Account/Login").read()  # the sign-in page issues the first XSRF-TOKEN
     stage = post("/api/ui/auth/password", {"username": username, "password": os.environ["EV_PASSWORD"]})
