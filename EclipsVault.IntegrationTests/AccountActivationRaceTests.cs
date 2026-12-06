@@ -123,14 +123,16 @@ public abstract class AccountActivationRaceTests(AccountChangeDatabases database
             await migrated.Context.AccountInvitations.Where(i => i.UserId == account.Id).ExecuteDeleteAsync();
         }
 
-        using var noOther = new Barrier(participantCount: 1);
+        // One single-participant barrier each: two threads signalling a shared one at once overrun it.
+        using var firstAlone = new Barrier(participantCount: 1);
+        using var secondAlone = new Barrier(participantCount: 1);
         using var bothLoaded = new Barrier(participantCount: 2);
         await using var first = databases.NewRequest();
         await using var second = databases.NewRequest();
 
         var failures = await Task.WhenAll(
-            Task.Run(() => Record.ExceptionAsync(() => Resend(first, noOther, ClockThatWaitsForTheOther(bothLoaded)).ResendInvitationAsync(account.Id, default))),
-            Task.Run(() => Record.ExceptionAsync(() => Resend(second, noOther, ClockThatWaitsForTheOther(bothLoaded)).ResendInvitationAsync(account.Id, default))));
+            Task.Run(() => Record.ExceptionAsync(() => Resend(first, firstAlone, ClockThatWaitsForTheOther(bothLoaded)).ResendInvitationAsync(account.Id, default))),
+            Task.Run(() => Record.ExceptionAsync(() => Resend(second, secondAlone, ClockThatWaitsForTheOther(bothLoaded)).ResendInvitationAsync(account.Id, default))));
 
         Assert.Single(failures, failure => failure is null);
         Assert.Single(failures, failure => failure is AccountChangedException);
