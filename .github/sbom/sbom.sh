@@ -8,8 +8,8 @@
 # the CycloneDX dotnet tool by the repository's dotnet-tools.json, the CycloneDX npm tool by the
 # package-lock.json beside this script (audited by CI's security-scan). Nothing installed here runs
 # an install script, and the release runs this in a job that can neither push nor sign. The npm tool
-# checks its output against the CycloneDX schema (--validate) with the validator locked beside it;
-# since version 7 it skips that check silently when the validator is not installed.
+# can skip schema validation when its validator is unavailable, so --validate requires it; the
+# validator is locked beside the tool.
 #
 # Run from the repository root. Needs: a restored solution, Node, and jq.
 set -euo pipefail
