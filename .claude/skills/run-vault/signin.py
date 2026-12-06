@@ -16,6 +16,7 @@ Env:    EV_PASSWORD      the account's password
 Exits non-zero, saying why, when the sign-in does not end in a session.
 """
 import base64, hashlib, hmac, http.client, http.cookiejar, json, os, re, ssl, struct, subprocess, sys, time
+import warnings
 import urllib.error, urllib.parse, urllib.request
 
 BASE = os.environ.get("EV_BASE_URL", "https://localhost:7443")
@@ -25,7 +26,10 @@ DATABASE = "EclipsVaultUmbraDb"
 
 def run_secret_query(command, sql=None, env=None):
     # Exits with the tool's own error, not a traceback that would print the whole command.
-    result = subprocess.run(command, input=sql, env={**os.environ, **(env or {})}, capture_output=True, text=True)
+    try:
+        result = subprocess.run(command, input=sql, env={**os.environ, **(env or {})}, capture_output=True, text=True)
+    except OSError as error:
+        sys.exit(f"Could not run {command[0]} to read the TOTP secret ({type(error).__name__}).")
     if result.returncode != 0:
         sys.exit(f"Could not read the TOTP secret: {result.stderr.strip()}")
     return result.stdout.strip()
@@ -72,6 +76,13 @@ def totp(secret):
 # The sign-in API's own problem codes (SignInProblems). Nothing else from a response is printed,
 # since any other field, even a code-shaped one, could quote the password or a code.
 KNOWN_PROBLEMS = ("code_invalid", "sign_in_expired", "sign_in_failed", "sign_in_restarted")
+
+
+def is_base32(value):
+    try:
+        return bool(base64.b32decode(value, casefold=False))
+    except ValueError:
+        return False
 
 
 def problem_code(body):
@@ -130,7 +141,7 @@ def main():
     stage = post("/api/ui/auth/password", {"username": username, "password": os.environ["EV_PASSWORD"]},
                  "next", lambda v: v in ("totp", "enroll"))
     if stage == "enroll":
-        secret = post("/api/ui/auth/enrollment", {}, "secretBase32", lambda v: re.fullmatch(r"[A-Z2-7]+=*", v))
+        secret = post("/api/ui/auth/enrollment", {}, "secretBase32", is_base32)
         post("/api/ui/auth/enrollment/confirm", {"code": totp(secret)}, "redirect", lambda v: True)
     else:
         post("/api/ui/auth/totp", {"code": totp(totp_secret(username))}, "redirect", lambda v: True)
@@ -145,4 +156,11 @@ def main():
     print(f"Signed in as {username}; cookies in {jar_path}")
 
 
-main()
+# Whatever else goes wrong ends in one line naming the exception's type: its message or a traceback
+# could quote a response. http.cookiejar reports a cookie it cannot parse as a warning that holds a
+# traceback, so warnings are off.
+warnings.simplefilter("ignore")
+try:
+    main()
+except Exception as error:
+    sys.exit(f"Sign-in failed unexpectedly ({type(error).__name__}).")
