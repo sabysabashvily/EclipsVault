@@ -7,7 +7,9 @@
 # A signed attestation is only as honest as the code that wrote it, so both generators are locked:
 # the CycloneDX dotnet tool by the repository's dotnet-tools.json, the CycloneDX npm tool by the
 # package-lock.json beside this script (audited by CI's security-scan). Nothing installed here runs
-# an install script, and the release runs this in a job that can neither push nor sign.
+# an install script, and the release runs this in a job that can neither push nor sign. The npm tool
+# can skip schema validation when its validator is unavailable, so --validate requires it; the
+# validator is locked beside the tool.
 #
 # Run from the repository root. Needs: a restored solution, Node, and jq.
 set -euo pipefail
@@ -27,7 +29,7 @@ cp EclipsVault.AngularUi/package.json EclipsVault.AngularUi/package-lock.json "$
 (cd "$scratch/tool" && npm ci --ignore-scripts)
 (cd "$scratch/ui" &&
   npm ci --ignore-scripts --omit=dev &&
-  "$scratch/tool/node_modules/.bin/cyclonedx-npm" --omit dev --spec-version "$spec" --output-file ../npm.json)
+  "$scratch/tool/node_modules/.bin/cyclonedx-npm" --validate --omit dev --spec-version "$spec" --output-file ../npm.json)
 
 # The UI becomes a component the web app depends on, and its packages and their edges join the rest.
 jq --slurp '
