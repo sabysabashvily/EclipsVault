@@ -1,6 +1,7 @@
 """Signs a vault account in to the local vault through the real sign-in (password, then a real
-TOTP code) and writes a Netscape cookie jar that `curl -b` accepts. An account that has never
-signed in is enrolled on the way, with the authenticator secret the enrollment page creates.
+TOTP code, through the UI API the Angular sign-in page calls) and writes a Netscape cookie jar that
+`curl -b` accepts. An account that has never signed in is enrolled on the way, with the
+authenticator secret the enrollment step returns.
 
 Usage:  python3 -I signin.py <username> <cookie-jar-path>
 Env:    EV_PASSWORD      the account's password
@@ -14,8 +15,8 @@ Env:    EV_PASSWORD      the account's password
 
 Exits non-zero, saying why, when the sign-in does not end in a session.
 """
-import base64, hashlib, hmac, http.cookiejar, os, re, ssl, struct, subprocess, sys, time
-import urllib.parse, urllib.request
+import base64, hashlib, hmac, http.cookiejar, json, os, re, ssl, struct, subprocess, sys, time
+import urllib.error, urllib.parse, urllib.request
 
 BASE = os.environ.get("EV_BASE_URL", "https://localhost:7443")
 ENGINE = os.environ.get("EV_DB_ENGINE", "postgres").lower()
@@ -86,20 +87,29 @@ def main():
         urllib.request.HTTPCookieProcessor(jar),
         urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
 
-    def post_form(path, fields):
-        page = opener.open(BASE + path).read().decode()
-        token = re.search(r'name="__RequestVerificationToken" type="hidden" value="([^"]+)"', page).group(1)
-        return opener.open(BASE + path, urllib.parse.urlencode({**fields, "__RequestVerificationToken": token}).encode())
+    def post(path, body=None):
+        # The UI API checks the RequestVerificationToken header against the latest XSRF-TOKEN cookie,
+        # which the password step replaces.
+        token = next((c.value for c in jar if c.name == "XSRF-TOKEN"), "")
+        request = urllib.request.Request(BASE + path, data=json.dumps(body or {}).encode(), method="POST",
+                                         headers={"Content-Type": "application/json", "RequestVerificationToken": token})
+        try:
+            with opener.open(request) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            # A problem's title never quotes the password or the code.
+            title = json.loads(error.read() or b"{}").get("title", "")
+            sys.exit(f"{path} answered {error.code}: {title}")
 
-    code_step = urllib.parse.urlsplit(
-        post_form("/Account/Login", {"Username": username, "Password": os.environ["EV_PASSWORD"]}).geturl()).path
-    if code_step not in ("/Account/Totp", "/Account/EnrollTotp"):
-        sys.exit("The password step did not reach the TOTP page: wrong password, a locked account, or the sign-in throttle.")
-    # Read only now: a first sign-in's secret exists once the enrollment page has been shown.
-    secret = totp_secret(username)
-    landed = post_form(code_step, {"Code": totp(secret)}).geturl()
-    if "/Account/" in landed or not any(c.name == "EclipsVault.Session" for c in jar):
-        sys.exit(f"The TOTP step did not create a session (ended at {landed}).")
+    opener.open(BASE + "/Account/Login").read()  # the sign-in page issues the first XSRF-TOKEN
+    stage = post("/api/ui/auth/password", {"username": username, "password": os.environ["EV_PASSWORD"]})
+    if stage["next"] == "enroll":
+        secret = post("/api/ui/auth/enrollment")["secretBase32"]
+        landed = post("/api/ui/auth/enrollment/confirm", {"code": totp(secret)})["redirect"]
+    else:
+        landed = post("/api/ui/auth/totp", {"code": totp(totp_secret(username))})["redirect"]
+    if not any(c.name == "EclipsVault.Session" for c in jar):
+        sys.exit(f"The TOTP step did not create a session (redirect {landed}).")
 
     # Written by hand: Python's MozillaCookieJar saves `localhost` as `localhost.local`, which curl never sends.
     with open(jar_path, "w") as f:

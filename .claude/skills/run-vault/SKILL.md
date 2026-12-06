@@ -96,8 +96,9 @@ PostgreSQL, and `DELETE FROM Users WHERE Username='agent-admin'` on SQL Server.
 ## 4. Sign in
 
 For curl, `signin.py` (next to this file) runs the real sign-in, password then a real TOTP code, and
-writes a cookie jar. An account that has never signed in lands on the enrollment page instead; the
-script enrolls it with the secret that page creates. That secret is then the account's
+writes a cookie jar. It calls the UI API the Angular sign-in page uses. An account that has never
+signed in is sent to enrollment instead; the script enrolls it with the secret that step returns.
+That secret is then the account's
 authenticator secret, held only in `Users.TotpSecret`; never print it.
 
 ```bash
