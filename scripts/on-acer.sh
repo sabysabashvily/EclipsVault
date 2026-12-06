@@ -23,92 +23,150 @@ if ! command -v "$tailscale_cli" >/dev/null; then
   fi
 fi
 
+# Runs on the host in one of three modes: probe checks it, run executes a command in the checkout
+# read from standard input, and fetch sends back the evidence a failed run kept.
 acer_script=$(cat <<'BASH'
 set -eo pipefail
-expected_machine=$1
-shift
+expected_machine=$1 mode=$2 run_id=$3
+shift 3
 if [[ "$(hostname)" != "$expected_machine" ]]; then
   printf 'Expected the Docker host %s, reached %s.\n' "$expected_machine" "$(hostname)" >&2
   exit 1
 fi
+if [[ ! "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9]+$ ]]; then
+  printf 'Malformed run id: %s\n' "$run_id" >&2
+  exit 2
+fi
+runs="${XDG_STATE_HOME:-$HOME/.local/state}/eclipsvault-runs"
+if [[ "$mode" == fetch ]]; then
+  [[ -d "$runs/$run_id" ]] || exit 3
+  exec tar -C "$runs/$run_id" -cf - .
+fi
 
-source "$HOME/.config/omarchy-agent-docker/test-env.sh"
+config="${XDG_CONFIG_HOME:-$HOME/.config}/eclipsvault/docker-host.sh"
+if [[ ! -r "$config" ]]; then
+  printf 'The Docker host has no %s (see AGENTS.md).\n' "$config" >&2
+  exit 1
+fi
+source "$config"
 unset DOCKER_CONTEXT
 export TESTCONTAINERS_RYUK_DISABLED=false
-if [[ "${DOCKER_HOST:-}" != unix:///run/user/1000/docker.sock ||
-      "${TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE:-}" != /run/user/1000/docker.sock ]] ||
+socket=${DOCKER_HOST#unix://}
+if [[ "${DOCKER_HOST:-}" != unix://* || "${TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE:-}" != "$socket" ]] ||
     ! docker info --format '{{range .SecurityOptions}}{{println .}}{{end}}' | grep -Fxq name=rootless ||
     [[ "$(docker network inspect bridge --format '{{index .Options "com.docker.network.bridge.host_binding_ipv4"}}')" != 127.0.0.1 ]]; then
-  printf 'Expected rootless Docker, the Acer Ryuk socket, and loopback port publishing.\n' >&2
+  printf 'Expected rootless Docker on a unix socket shared with Ryuk, and loopback port publishing.\n' >&2
+  exit 1
+fi
+if ! command -v dotnet >/dev/null || ! command -v node >/dev/null; then
+  printf '%s must put the .NET SDK and Node on PATH.\n' "$config" >&2
   exit 1
 fi
 
 printf '%s: Docker %s (rootless) on %s, loopback publishing\n' \
   "$(hostname)" "$(docker version --format '{{.Server.Version}}')" "$DOCKER_HOST" >&2
-if [[ "$1" == --probe ]]; then
+if [[ "$mode" == probe ]]; then
   exit 0
 fi
 
 set -u
+mkdir -p -m 700 "$runs"
+find "$runs" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf -- {} +
 sandbox=$(mktemp -d "${TMPDIR:-/tmp}/eclipsvault-acer.XXXXXXXX")
 trap 'rm -rf -- "$sandbox"' EXIT
 mkdir "$sandbox/source"
 cd "$sandbox/source"
 tar -xf -
 
-tools="$HOME/Projects/agent-docker-verification/.tools"
-export DOTNET_ROOT="$tools/dotnet-10.0.404"
-export DOTNET_CLI_HOME="$tools/dotnet-cli-home"
-export NUGET_PACKAGES="$tools/nuget-packages"
-export NUGET_HTTP_CACHE_PATH="$tools/nuget-http-cache"
-export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_GENERATE_ASPNET_CERTIFICATE=false
 node_version=$(<EclipsVault.AngularUi/.nvmrc)
-node_root="$tools/node-v$node_version-linux-x64"
-if [[ ! -x "$DOTNET_ROOT/dotnet" || ! -x "$node_root/bin/node" ]]; then
-  printf 'The Acer verification tools need .NET 10.0.404 and Node %s.\n' "$node_version" >&2
+if [[ "$(node --version)" != "v$node_version" ]]; then
+  printf 'The Docker host runs Node %s; .nvmrc asks for %s.\n' "$(node --version)" "$node_version" >&2
   exit 1
 fi
-
-export PATH="$DOTNET_ROOT:$node_root/bin:$PATH"
-export NPM_CONFIG_CACHE="$tools/npm-cache" NG_CLI_ANALYTICS=false NG_BUILD_MAX_WORKERS=2
+export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_GENERATE_ASPNET_CERTIFICATE=false NG_CLI_ANALYTICS=false
 export NPM_CONFIG_USERCONFIG="$sandbox/user.npmrc" NPM_CONFIG_GLOBALCONFIG="$sandbox/global.npmrc"
 touch "$NPM_CONFIG_USERCONFIG" "$NPM_CONFIG_GLOBALCONFIG"
 
-if [[ "${1#./}" == scripts/check.sh && "${2:-}" == e2e ]]; then
+if [[ "${1#./}" == scripts/check.sh && "${2:-}" == e2e ]] || [[ "$*" == *e2e:verify-guards* ]]; then
   Seed__AdminPassword="E2e-$(openssl rand -hex 24)"
   ECLIPSVAULT_KEK=$(openssl rand -base64 32)
   export Seed__AdminPassword ECLIPSVAULT_KEK
 fi
 
-"$@"
+status=0
+"$@" || status=$?
+if (( status != 0 )); then
+  # Keep the logs and browser evidence the sandbox cleanup would delete, for the Mac to fetch.
+  for evidence in logs EclipsVault.AngularUi/test-results EclipsVault.AngularUi/playwright-report \
+      EclipsVault.AngularUi/guard-results; do
+    if [[ -e "$evidence" ]]; then
+      mkdir -p -m 700 "$runs/$run_id"
+      cp -a --parents "$evidence" "$runs/$run_id/"
+    fi
+  done
+fi
+exit "$status"
 BASH
 )
 
-ssh_args=(-T -o BatchMode=yes -o ConnectTimeout=8 -o ForwardAgent=no)
-printf -v remote_command 'bash -c %q -- %q' "$acer_script" "$acer_machine"
-for argument in "$@"; do
-  printf -v quoted_argument ' %q' "$argument"
-  remote_command+="$quoted_argument"
-done
+run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+on_acer() {
+  local mode=$1 remote_command quoted_argument argument
+  shift
+  printf -v remote_command 'bash -c %q -- %q %q %q' "$acer_script" "$acer_machine" "$mode" "$run_id"
+  for argument in "$@"; do
+    printf -v quoted_argument ' %q' "$argument"
+    remote_command+="$quoted_argument"
+  done
+  "$tailscale_cli" ssh "$acer" -T -o BatchMode=yes -o ConnectTimeout=8 -o ForwardAgent=no "$remote_command"
+}
 
+# Prove the host is the expected one before sending it any of the checkout.
+on_acer probe </dev/null
 if [[ "$1" == --probe ]]; then
-  "$tailscale_cli" ssh "$acer" "${ssh_args[@]}" "$remote_command" </dev/null
-  exit
+  exit 0
 fi
 
 cd "$(git rev-parse --show-toplevel)"
 printf 'Sending EclipsVault checkout at %s (with tracked edits) to the Acer.\n' "$(git rev-parse HEAD)" >&2
 
-# Use working-tree bytes for indexed files, including files marked with git add -N.
-# macOS metadata can create AppleDouble files that Linux builds mistake for source.
-git ls-files -z --cached --deduplicate |
-  while IFS= read -r -d '' path; do
-    case "$path" in
-      appsettings.Development.json|*/appsettings.Development.json|docs/internal/*) continue ;;
-    esac
-    if [[ -f "$path" || -L "$path" ]]; then
-      printf '%s\0' "$path"
+# Use working-tree bytes for indexed files, including files marked with git add -N. A file under a
+# symlinked folder is refused: tar would follow the link and send whatever it points at.
+file_list=$(mktemp)
+archive=$(mktemp)
+trap 'rm -f -- "$file_list" "$archive"' EXIT
+while IFS= read -r -d '' path; do
+  case "$path" in
+    appsettings.Development.json|*/appsettings.Development.json|docs/internal/*) continue ;;
+  esac
+  if [[ ! -f "$path" && ! -L "$path" ]]; then
+    continue
+  fi
+  folder=$path
+  while [[ "$folder" == */* ]]; do
+    folder=${folder%/*}
+    if [[ -L "$folder" ]]; then
+      printf 'Refusing to send %s: its folder %s is a symbolic link.\n' "$path" "$folder" >&2
+      exit 1
     fi
-  done |
-  COPYFILE_DISABLE=1 tar --no-xattrs --no-acls -cf - --null -T - |
-  "$tailscale_cli" ssh "$acer" "${ssh_args[@]}" "$remote_command"
+  done
+  printf '%s\0' "$path" >>"$file_list"
+done < <(git ls-files -z --cached --deduplicate)
+
+status=0
+# macOS metadata can create AppleDouble files that Linux builds mistake for source.
+COPYFILE_DISABLE=1 tar --no-xattrs --no-acls -cf - --null -T "$file_list" | on_acer run "$@" || status=$?
+if (( status == 0 )); then
+  exit 0
+fi
+
+evidence="logs/acer/$run_id"
+fetch_status=0
+on_acer fetch </dev/null >"$archive" || fetch_status=$?
+if (( fetch_status == 0 )) && mkdir -p "$evidence" && tar -xf "$archive" -C "$evidence"; then
+  printf 'Logs and browser evidence from the failed run are in %s.\n' "$evidence" >&2
+elif (( fetch_status != 3 )); then
+  printf 'Could not fetch the evidence; the host keeps it 7 days under ~/.local/state/eclipsvault-runs/%s.\n' \
+    "$run_id" >&2
+fi
+exit "$status"

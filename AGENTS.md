@@ -16,10 +16,16 @@ file, tests and commit messages included, and the code-review Standards axis che
   browser tests. Run `scripts/on-acer.sh --probe` to check the connection. Treat an unavailable
   host as a blocker for container-backed work.
 - The runner reads the host from `ECLIPSVAULT_DOCKER_SSH_TARGET` (`user@machine`, set locally and
-  never committed) and sends tracked working-tree files to a temporary directory there over
-  Tailscale SSH. Use `git add -N -- <file>` to include a new source file in the run. The host
-  verifies rootless Docker and loopback publishing before executing the command, and removes the
-  temporary directory on completion.
+  never committed). It first confirms over Tailscale SSH that the machine's hostname matches and
+  that it runs rootless Docker with loopback publishing; only then does it send the tracked
+  working-tree files to a temporary directory there. It refuses a tracked file under a symlinked
+  folder. Use `git add -N -- <file>` to include a new source file in the run. The temporary
+  directory is removed on completion. When the command fails, `logs/` and the browser evidence
+  folders come back to the ignored `logs/acer/<run>/`, and the host keeps a private copy for 7 days.
+- The host needs `~/.config/eclipsvault/docker-host.sh`, which the runner sources before each run.
+  It must export `DOCKER_HOST` as the rootless engine's `unix://` socket, set
+  `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE` to the same socket path, and put a .NET 10 SDK and the
+  `.nvmrc` Node version on `PATH`. It may also point NuGet and npm caches at persistent folders.
 - The solution file is `EclipsVault.slnx`. There is no `.sln`.
 - Restore: `dotnet restore --locked-mode`. It fails when a `packages.lock.json` is stale; regenerate the
   lock files whenever you change `Directory.Packages.props`.
@@ -90,6 +96,12 @@ version in its `.nvmrc`.
   `overrides`. The finding itself stays visible: never suppress it or lower the audit level.
 
 ## Browser end-to-end tests
+
+In the owner's Mac workspace, run these on the Docker host instead:
+`scripts/on-acer.sh scripts/check.sh e2e [spec ...]` for the suite, and
+`scripts/on-acer.sh bash -c 'cd EclipsVault.AngularUi && npm ci --ignore-scripts && npm run e2e:verify-guards'`
+for the guard probes. The runner sets disposable `Seed__AdminPassword` and `ECLIPSVAULT_KEK` for
+both. The steps below are for the machine that has Docker.
 
 Run in `EclipsVault.AngularUi` on the Node version in `.nvmrc`. Needs Docker Engine with Compose,
 Linux containers (SQL Server uses `linux/amd64`, including emulation on Apple Silicon), and Chromium:
