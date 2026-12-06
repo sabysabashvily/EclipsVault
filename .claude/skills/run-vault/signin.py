@@ -15,7 +15,7 @@ Env:    EV_PASSWORD      the account's password
 
 Exits non-zero, saying why, when the sign-in does not end in a session.
 """
-import base64, hashlib, hmac, http.cookiejar, json, os, re, ssl, struct, subprocess, sys, time
+import base64, hashlib, hmac, http.client, http.cookiejar, json, os, re, ssl, struct, subprocess, sys, time
 import urllib.error, urllib.parse, urllib.request
 
 BASE = os.environ.get("EV_BASE_URL", "https://localhost:7443")
@@ -69,13 +69,17 @@ def totp(secret):
     return f"{(struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7fffffff) % 1000000:06d}"
 
 
+# The sign-in API's own problem codes (SignInProblems). Nothing else from a response is printed,
+# since any other field, even a code-shaped one, could quote the password or a code.
+KNOWN_PROBLEMS = ("code_invalid", "sign_in_expired", "sign_in_failed", "sign_in_restarted")
+
+
 def problem_code(body):
-    # Only the problem's code, a fixed slug such as sign_in_failed: other fields could quote input.
     try:
         code = json.loads(body).get("code")
     except (ValueError, AttributeError):
         return ""
-    return f" ({code})" if isinstance(code, str) and re.fullmatch(r"[a-z_]+", code) else ""
+    return f" ({code})" if code in KNOWN_PROBLEMS else ""
 
 
 def main():
@@ -96,35 +100,49 @@ def main():
         urllib.request.HTTPCookieProcessor(jar),
         urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
 
-    def post(path, body=None):
+    def post(path, body, field, valid):
         # XSRF-TOKEN carries the request token the vault expects in this header; the password step
         # issues a new one for the pending sign-in, so it is read again for every POST.
         token = next((c.value for c in jar if c.name == "XSRF-TOKEN"), "")
-        request = urllib.request.Request(BASE + path, data=json.dumps(body or {}).encode(), method="POST",
+        request = urllib.request.Request(BASE + path, data=json.dumps(body).encode(), method="POST",
                                          headers={"Content-Type": "application/json", "RequestVerificationToken": token})
         try:
             with opener.open(request) as response:
-                return json.load(response)
+                value = json.load(response).get(field)
         except urllib.error.HTTPError as error:
-            sys.exit(f"{path} answered {error.code}{problem_code(error.read())}"
-                     + (": the sign-in throttle; wait 2 minutes or restart the vault" if error.code == 429 else ""))
+            try:
+                code = problem_code(error.read())
+            except (OSError, http.client.HTTPException):
+                code = ""
+            sys.exit(f"{path} answered {error.code}{code}"
+                     + (": the sign-in throttle; wait 2 minutes" if error.code == 429 else ""))
+        except (OSError, ValueError, AttributeError, http.client.HTTPException) as error:
+            sys.exit(f"{path} failed or answered unexpectedly ({type(error).__name__}).")
+        # Checked before the next step, so an odd answer spends no more of the throttle budget.
+        if not (isinstance(value, str) and valid(value)):
+            sys.exit(f"{path} answered without a valid {field}.")
+        return value
 
-    opener.open(BASE + "/Account/Login").read()  # the sign-in page issues the first XSRF-TOKEN
-    stage = post("/api/ui/auth/password", {"username": username, "password": os.environ["EV_PASSWORD"]})
-    if stage["next"] == "enroll":
-        secret = post("/api/ui/auth/enrollment")["secretBase32"]
-        landed = post("/api/ui/auth/enrollment/confirm", {"code": totp(secret)})["redirect"]
+    try:
+        opener.open(BASE + "/Account/Login").read()  # the sign-in page issues the first XSRF-TOKEN
+    except (OSError, http.client.HTTPException) as error:
+        sys.exit(f"Could not open the sign-in page at {BASE} ({type(error).__name__}).")
+    stage = post("/api/ui/auth/password", {"username": username, "password": os.environ["EV_PASSWORD"]},
+                 "next", lambda v: v in ("totp", "enroll"))
+    if stage == "enroll":
+        secret = post("/api/ui/auth/enrollment", {}, "secretBase32", lambda v: re.fullmatch(r"[A-Z2-7]+=*", v))
+        post("/api/ui/auth/enrollment/confirm", {"code": totp(secret)}, "redirect", lambda v: True)
     else:
-        landed = post("/api/ui/auth/totp", {"code": totp(totp_secret(username))})["redirect"]
+        post("/api/ui/auth/totp", {"code": totp(totp_secret(username))}, "redirect", lambda v: True)
     if not any(c.name == "EclipsVault.Session" for c in jar):
-        sys.exit(f"The TOTP step did not create a session (redirect {landed}).")
+        sys.exit("The code step did not create a session.")
 
     # Written by hand: Python's MozillaCookieJar saves `localhost` as `localhost.local`, which curl never sends.
     with open(jar_path, "w") as f:
         f.write("# Netscape HTTP Cookie File\n")
         for c in jar:
             f.write(f"{c.domain.removesuffix('.local')}\tFALSE\t{c.path}\t{'TRUE' if c.secure else 'FALSE'}\t0\t{c.name}\t{c.value}\n")
-    print(f"Signed in as {username}; landed on {landed}; cookies in {jar_path}")
+    print(f"Signed in as {username}; cookies in {jar_path}")
 
 
 main()
