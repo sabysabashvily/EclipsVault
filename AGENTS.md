@@ -8,6 +8,18 @@ file, tests and commit messages included, and the code-review Standards axis che
 
 ## Build and test
 
+- In the owner's Mac workspace there is no local Docker. Keep the checkout and implementation on the
+  Mac and run Docker-backed commands on a remote Linux Docker host through `scripts/on-acer.sh`.
+  Give delegates the same instruction. For example,
+  `scripts/on-acer.sh scripts/check.sh integration 'FullyQualifiedName~PostgresDynamicSecretTests'`
+  runs the focused integration suite, and `scripts/on-acer.sh scripts/check.sh e2e <spec>...` runs
+  browser tests. Run `scripts/on-acer.sh --probe` to check the connection. Treat an unavailable
+  host as a blocker for container-backed work.
+- The runner reads the host from `ECLIPSVAULT_DOCKER_SSH_TARGET` (`user@machine`, set locally and
+  never committed) and sends tracked working-tree files to a temporary directory there over
+  Tailscale SSH. Use `git add -N -- <file>` to include a new source file in the run. The host
+  verifies rootless Docker and loopback publishing before executing the command, and removes the
+  temporary directory on completion.
 - The solution file is `EclipsVault.slnx`. There is no `.sln`.
 - Restore: `dotnet restore --locked-mode`. It fails when a `packages.lock.json` is stale; regenerate the
   lock files whenever you change `Directory.Packages.props`.
