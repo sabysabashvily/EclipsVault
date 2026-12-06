@@ -69,7 +69,8 @@ fi
 
 set -u
 mkdir -p -m 700 "$runs"
-find "$runs" -mindepth 1 -maxdepth 1 -mmin +10080 -exec rm -rf -- {} +
+retention_minutes=$((7 * 24 * 60))
+find "$runs" -mindepth 1 -maxdepth 1 -mmin "+$retention_minutes" -exec rm -rf -- {} +
 sandbox=$(mktemp -d "${TMPDIR:-/tmp}/eclipsvault-acer.XXXXXXXX")
 trap 'rm -rf -- "$sandbox"' EXIT
 mkdir "$sandbox/source"
@@ -129,11 +130,11 @@ fi
 cd "$(git rev-parse --show-toplevel)"
 printf 'Sending EclipsVault checkout at %s (with tracked edits) to the Acer.\n' "$(git rev-parse HEAD)" >&2
 
-indexed=$(mktemp)
-file_list=$(mktemp)
-upload=$(mktemp)
-evidence_archive=$(mktemp)
-trap 'rm -f -- "$indexed" "$file_list" "$upload" "$evidence_archive"' EXIT
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+indexed="$work/indexed" file_list="$work/file-list" upload="$work/upload.tar"
+evidence_archive="$work/evidence.tar"
+: >"$file_list"
 git ls-files -z --cached --deduplicate >"$indexed"
 
 # Use working-tree bytes for indexed files, including files marked with git add -N. A file under a
