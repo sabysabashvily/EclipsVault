@@ -23,8 +23,6 @@ if ! command -v "$tailscale_cli" >/dev/null; then
   fi
 fi
 
-# Runs on the host in one of three modes: probe checks it, run executes a command in the checkout
-# read from standard input, and fetch sends back the evidence a failed run kept.
 acer_script=$(cat <<'BASH'
 set -eo pipefail
 expected_machine=$1 mode=$2 run_id=$3
@@ -71,7 +69,7 @@ fi
 
 set -u
 mkdir -p -m 700 "$runs"
-find "$runs" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf -- {} +
+find "$runs" -mindepth 1 -maxdepth 1 -mmin +10080 -exec rm -rf -- {} +
 sandbox=$(mktemp -d "${TMPDIR:-/tmp}/eclipsvault-acer.XXXXXXXX")
 trap 'rm -rf -- "$sandbox"' EXIT
 mkdir "$sandbox/source"
@@ -90,7 +88,8 @@ touch "$NPM_CONFIG_USERCONFIG" "$NPM_CONFIG_GLOBALCONFIG"
 if [[ "${1#./}" == scripts/check.sh && "${2:-}" == e2e ]] || [[ "$*" == *e2e:verify-guards* ]]; then
   Seed__AdminPassword="E2e-$(openssl rand -hex 24)"
   ECLIPSVAULT_KEK=$(openssl rand -base64 32)
-  export Seed__AdminPassword ECLIPSVAULT_KEK
+  E2E_EVIDENCE_DIR="$PWD/logs/e2e"
+  export Seed__AdminPassword ECLIPSVAULT_KEK E2E_EVIDENCE_DIR
 fi
 
 status=0
@@ -130,18 +129,19 @@ fi
 cd "$(git rev-parse --show-toplevel)"
 printf 'Sending EclipsVault checkout at %s (with tracked edits) to the Acer.\n' "$(git rev-parse HEAD)" >&2
 
+indexed=$(mktemp)
+file_list=$(mktemp)
+upload=$(mktemp)
+evidence_archive=$(mktemp)
+trap 'rm -f -- "$indexed" "$file_list" "$upload" "$evidence_archive"' EXIT
+git ls-files -z --cached --deduplicate >"$indexed"
+
 # Use working-tree bytes for indexed files, including files marked with git add -N. A file under a
 # symlinked folder is refused: tar would follow the link and send whatever it points at.
-file_list=$(mktemp)
-archive=$(mktemp)
-trap 'rm -f -- "$file_list" "$archive"' EXIT
 while IFS= read -r -d '' path; do
   case "$path" in
     appsettings.Development.json|*/appsettings.Development.json|docs/internal/*) continue ;;
   esac
-  if [[ ! -f "$path" && ! -L "$path" ]]; then
-    continue
-  fi
   folder=$path
   while [[ "$folder" == */* ]]; do
     folder=${folder%/*}
@@ -150,20 +150,25 @@ while IFS= read -r -d '' path; do
       exit 1
     fi
   done
-  printf '%s\0' "$path" >>"$file_list"
-done < <(git ls-files -z --cached --deduplicate)
+  if [[ -f "$path" || -L "$path" ]]; then
+    printf '%s\0' "$path" >>"$file_list"
+  fi
+done <"$indexed"
 
-status=0
+# The archive is finished locally, so a failed listing or tar never starts a run on partial source.
 # macOS metadata can create AppleDouble files that Linux builds mistake for source.
-COPYFILE_DISABLE=1 tar --no-xattrs --no-acls -cf - --null -T "$file_list" | on_acer run "$@" || status=$?
+COPYFILE_DISABLE=1 tar --no-xattrs --no-acls -cf "$upload" --null -T "$file_list"
+status=0
+on_acer run "$@" <"$upload" || status=$?
 if (( status == 0 )); then
   exit 0
 fi
 
+# Browser evidence can hold disposable passwords and session cookies, so only the owner reads it.
 evidence="logs/acer/$run_id"
 fetch_status=0
-on_acer fetch </dev/null >"$archive" || fetch_status=$?
-if (( fetch_status == 0 )) && mkdir -p "$evidence" && tar -xf "$archive" -C "$evidence"; then
+on_acer fetch </dev/null >"$evidence_archive" || fetch_status=$?
+if (( fetch_status == 0 )) && (umask 077 && mkdir -p "$evidence" && tar -xf "$evidence_archive" -C "$evidence"); then
   printf 'Logs and browser evidence from the failed run are in %s.\n' "$evidence" >&2
 elif (( fetch_status != 3 )); then
   printf 'Could not fetch the evidence; the host keeps it 7 days under ~/.local/state/eclipsvault-runs/%s.\n' \

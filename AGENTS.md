@@ -16,12 +16,17 @@ file, tests and commit messages included, and the code-review Standards axis che
   browser tests. Run `scripts/on-acer.sh --probe` to check the connection. Treat an unavailable
   host as a blocker for container-backed work.
 - The runner reads the host from `ECLIPSVAULT_DOCKER_SSH_TARGET` (`user@machine`, set locally and
-  never committed). It first confirms over Tailscale SSH that the machine's hostname matches and
-  that it runs rootless Docker with loopback publishing; only then does it send the tracked
+  never committed). On macOS it needs Tailscale's Standalone build: the App Store and TestFlight
+  builds refuse `tailscale ssh`. It first confirms over Tailscale SSH that the machine's hostname
+  matches and that it runs rootless Docker with loopback publishing; only then does it send the tracked
   working-tree files to a temporary directory there. It refuses a tracked file under a symlinked
   folder. Use `git add -N -- <file>` to include a new source file in the run. The temporary
-  directory is removed on completion. When the command fails, `logs/` and the browser evidence
-  folders come back to the ignored `logs/acer/<run>/`, and the host keeps a private copy for 7 days.
+  directory is removed on completion. The checkout is archived on the Mac before the run starts, so a
+  failed listing or archive stops the run. Browser runs write their evidence to `logs/e2e/` (the
+  runner sets `E2E_EVIDENCE_DIR`; leave it alone there). When the command fails, the host saves
+  `logs/` and the default browser evidence folders before removing the temporary directory, and the
+  Mac fetches them into the ignored, owner-only `logs/acer/<run>/`. The host's copy stays private and
+  is deleted by the first run after it is 7 days old.
 - The host needs `~/.config/eclipsvault/docker-host.sh`, which the runner sources before each run.
   It must export `DOCKER_HOST` as the rootless engine's `unix://` socket, set
   `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE` to the same socket path, and put a .NET 10 SDK and the
