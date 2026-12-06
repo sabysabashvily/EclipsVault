@@ -4,6 +4,6 @@
   "private": true,
   "description": "The CycloneDX npm tool sbom.sh runs, locked and audited because the release attests what it writes.",
   "dependencies": {
-    "@cyclonedx/cyclonedx-npm": "6.0.1"
+    "@cyclonedx/cyclonedx-npm": "7.0.1"
   }
 }
