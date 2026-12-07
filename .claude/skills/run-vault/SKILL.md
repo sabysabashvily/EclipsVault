@@ -96,8 +96,9 @@ PostgreSQL, and `DELETE FROM Users WHERE Username='agent-admin'` on SQL Server.
 ## 4. Sign in
 
 For curl, `signin.py` (next to this file) runs the real sign-in, password then a real TOTP code, and
-writes a cookie jar. An account that has never signed in lands on the enrollment page instead; the
-script enrolls it with the secret that page creates. That secret is then the account's
+writes a cookie jar. It calls the UI API the Angular sign-in page uses. An account that has never
+signed in is sent to enrollment instead; the script enrolls it with the secret that step returns.
+That secret is then the account's
 authenticator secret, held only in `Users.TotpSecret`; never print it.
 
 ```bash
@@ -115,10 +116,10 @@ typing into a page still loading submits an empty form. Read page text with `pre
 call, so take one at the end for its `consoleEntries`, where CSP violations appear as errors.
 
 The sign-in budget:
-- **Throttle:** 11 sign-in POSTs per 120 s per IP, and a sign-in spends 2. Restarting the vault
-  clears it in Development.
+- **Throttle:** 11 sign-in POSTs per 120 s per IP. A sign-in spends 2, and a first sign-in that
+  enrolls spends 3. Restarting the vault clears it when no Redis is configured, as in Development.
 - **One code per step:** an authenticator code works once per account per 30-second step, and
   enrolling spends one too. Two sign-ins as the same account (curl, then browser) need a new step
   between them.
-- **Return URL:** the sign-in drops `ReturnUrl` at the TOTP step and lands on `/Secrets`, so
-  navigate to the page under test afterwards.
+- **Return URL:** `signin.py` sends no `ReturnUrl`, so its session lands on `/Secrets`. In the
+  browser, a sign-in started from a protected page returns there after the code.
