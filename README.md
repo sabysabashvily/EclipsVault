@@ -221,7 +221,10 @@ so that the replicas share the same keys.
 
 - **Session revocations and the signed-in device registry** let users sign out of one device or all devices across replicas.
 - **IP blocks and authentication rate limits** apply across the cluster, so switching replicas gives a caller no extra attempts.
-- **Pending passkey sign-in challenges** can be consumed only once, even if two replicas request the same challenge.
+- **Pending passkey sign-in challenges** can be consumed only once. **Enable session affinity**
+  on the load balancer so the same replica handles both steps of a passkey sign-in.
+  Redis stores the challenge, but each replica keeps the ASP.NET session ID used to look it up
+  in local memory. If another replica receives the second request, sign-in times out.
 - **The encrypted envelope cache** lets a write on one replica invalidate the cached envelope for all replicas.
 
 For local development, the [development settings template](EclipsVault.Web/appsettings.Development.json.template)
