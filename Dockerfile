@@ -10,7 +10,8 @@
 #   docker buildx imagetools inspect mcr.microsoft.com/dotnet/aspnet:<runtime-version>
 # The security-scan job runs .github/dotnet-image-pin.py: it fails while a tag is behind a .NET security
 # release and only warns while it is behind non-security patches.
-# .NET pinned 2026-11-13 to runtime 10.0.15, the first patch with the System.Formats.Cbor fix:
+# .NET pinned 2026-12-22 to runtime 10.0.16, the first patch with the System.Formats.Cbor fix
+# for GHSA-jhxf-6qff-p2jg:
 # ASP.NET apps load Cbor from the shared framework in this image, not from the NuGet package.
 
 # The Angular UI (ADR-0008). Pinned the same way; the version matches EclipsVault.AngularUi/.nvmrc:
@@ -24,7 +25,7 @@ RUN npm ci --ignore-scripts
 COPY EclipsVault.AngularUi/ ./
 RUN npm run build
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0.404@sha256:fe0fd4e93bd2fbb47c883b7a6369e5c8d3db8bf01cdc5981f6ee35fbdf3ff4fb AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405@sha256:75e4e163eab3277548a21815b44d3ac4aef3ecfd86150ab7543ba9074555dc2e AS build
 WORKDIR /src
 COPY . .
 RUN dotnet restore EclipsVault.Web/EclipsVault.Web.csproj --locked-mode
@@ -43,7 +44,7 @@ RUN rm /app/runtimes/win-arm64/native/Microsoft.Data.SqlClient.SNI.dll \
        /app/runtimes/win-x86/native/Microsoft.Data.SqlClient.SNI.dll \
  && test -z "$(find /app/runtimes -name 'Microsoft.Data.SqlClient.SNI*')"
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0.15@sha256:bfd912c83295ce66d4b706ebb8541b9f14259b0e76fbb88b2751f58ce2399d2e AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0.16@sha256:48d998547a4ababd526e52f9d11420393ca8671648025978813ec7f46feae8b4 AS runtime
 WORKDIR /app
 
 # Use the non-root `app` account the base image already provides, so no user-management binary is
