@@ -29,6 +29,7 @@ public class TrustedProxiesTests
     [InlineData("ForwardedHeaders:KnownProxies:0", Proxy)]
     [InlineData("ForwardedHeaders:KnownProxies", Proxy)]
     [InlineData("ForwardedHeaders:KnownProxies", "10.0.0.1, 10.0.0.2")]
+    [InlineData("ForwardedHeaders:KnownProxies:0", "::ffff:10.0.0.2")]
     public void Only_a_listed_proxy_can_name_the_caller(string key, string value)
     {
         Assert.Equal((Claimed, "https"), Forward(Proxy, (key, value)));

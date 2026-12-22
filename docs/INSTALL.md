@@ -345,3 +345,20 @@ as it is:
 Choosing the other engine would read that connection string as the wrong database. The migration
 command is unchanged: it follows `ECLIPSVAULT_DESIGN_PROVIDER`, and an unset value there still
 targets SQL Server.
+
+## 10. Upgrading to 2.0.1
+
+**Check your proxy setting before you upgrade.** Earlier releases believed any caller's
+`X-Forwarded-For` and `X-Forwarded-Proto` when no proxy was listed. From 2.0.1 the vault believes only
+the proxies you list. An install behind an unlisted proxy that worked before stops working: the sign-in
+page answers with an error because the vault no longer sees HTTPS, and every user shares the proxy's
+address for sign-in throttling, blocks, network rules and audit entries.
+
+- **Behind a reverse proxy or load balancer:** set `ForwardedHeaders__KnownProxies__0` to the IP address
+  the proxy connects from, `__1` to the next one, and so on. With more than one proxy in a chain, also set
+  `ForwardedHeaders__ForwardLimit` to their number.
+- **Only IP addresses work.** Replace a host name or a CIDR range with each proxy's address. Any other
+  value now stops the vault at startup, and the log names the setting and the value.
+- **`ForwardedHeaders__KnownProxies` as a single value**, as this guide used to show, had no effect before.
+  It works from 2.0.1, also with several addresses separated by commas.
+- **The reference deployment in `deploy/production`** already lists its proxy and needs no change.

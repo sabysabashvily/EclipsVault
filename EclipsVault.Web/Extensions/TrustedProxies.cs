@@ -1,4 +1,5 @@
 using System.Net;
+using EclipsVault.Core.Application.Networks;
 using Microsoft.AspNetCore.HttpOverrides;
 
 namespace EclipsVault.Web.Extensions;
@@ -24,7 +25,7 @@ public static class TrustedProxies
         foreach (var entry in entries)
         {
             options.KnownProxies.Add(IPAddress.TryParse(entry, out var proxy)
-                ? proxy
+                ? NetworkRules.Normalize(proxy)
                 : throw new InvalidOperationException($"{Setting} must list IP addresses, but contains '{entry}'."));
         }
 
