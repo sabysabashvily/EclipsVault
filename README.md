@@ -217,10 +217,13 @@ New secrets are then sealed with the Vault-held key (visible as `KekId = vault:e
 For a single node, the vault keeps the following state in memory by default. For multiple
 replicas, set `Redis:Enabled=true` and point `Redis:Configuration` at the same Redis instance
 on every replica. Use matching `Redis:InstanceName` and `Redis:SessionIncarnation` values
-so that the replicas share the same keys.
+so that the replicas share the same keys. Also use matching `AuthThrottle:PermitLimit` and
+`AuthThrottle:WindowSeconds` values, and keep the replicas' clocks synchronized. Each replica
+works out the current rate-limit window from its own clock and applies its own limit, so a
+difference gives callers extra attempts.
 
 - **Session revocations and the signed-in device registry** let users sign out of one device or all devices across replicas.
-- **IP blocks and authentication rate limits** apply across the cluster, so switching replicas gives a caller no extra attempts.
+- **IP blocks and authentication rate limits** apply across the cluster. With matching settings, switching replicas gives a caller no extra attempts.
 - **Pending passkey sign-in challenges** can be consumed only once. **Enable session affinity**
   on the load balancer so the same replica handles both steps of a passkey sign-in.
   Redis stores the challenge, but each replica keeps the ASP.NET session ID used to look it up
@@ -417,7 +420,7 @@ Shipped so far — both built on the existing seams and each verified end-to-end
 
   Verified on a real two-replica deployment: two instances against one database, 50 concurrent audited writes fired at both at once — 50/50 succeeded, the head advanced by exactly 50, and the chain came out with 0 duplicate sequences, 0 gaps, 0 unchained rows and 0 broken links. Both replicas independently reported *chain intact* from their own **Verify integrity** page.
 
-- ✅ **Shared authentication rate limits** — with in-memory counters, each replica gives the same IP address a separate budget. With `Redis:Enabled=true`, all replicas count attempts against one budget per IP address. Redis increments the counter atomically. Only the first attempt sets the expiry, so later attempts cannot extend the window. Refused attempts still count.
+- ✅ **Shared authentication rate limits** — with in-memory counters, each replica gives the same IP address a separate budget. With `Redis:Enabled=true` and [matching settings](#horizontal-scale-out-redis), all replicas count attempts against one budget per IP address. Redis increments the counter atomically. Only the first attempt sets the expiry, so later attempts cannot extend the window. Refused attempts still count.
 
   The vault applies `AuthThrottleFilter` to `AccountController` and selected UI API endpoints.
   Loading the sign-in page, returning from SSO and signing out do not spend the budget.
