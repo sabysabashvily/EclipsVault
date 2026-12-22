@@ -134,7 +134,7 @@ and restore, not just a new image.
 | `DynamicSecrets__PostgresTargetConnectionString` | **Only if you use dynamic secrets or managed rotation on PostgreSQL.** The PostgreSQL database whose login roles the vault mints or rotates — see the same section. Also separate from `ConnectionStrings__DefaultConnection`. |
 | `ECLIPSVAULT_LICENSE` | Your license token (or place it in a `license.key` file in the content root). |
 | `ASPNETCORE_ENVIRONMENT` | Must be `Production` (anything other than `Development` disables dev seeding and fallbacks). |
-| `ForwardedHeaders__KnownProxies` | The IP(s) of your reverse proxy, so the real client IP is trusted for rate limiting, the IP blacklist, ABAC network rules, and audit. |
+| `ForwardedHeaders__KnownProxies__0`, `__1`, … | The IP address of each reverse proxy in front of the vault. Only these may state the client's address and that the connection used HTTPS. Without any, the vault ignores both headers and treats the connecting address as the client, so behind a proxy every user looks like the proxy. A value that is not an IP address stops the vault from starting. |
 | `AllowedHosts` | Your vault's hostname(s), so a spoofed `Host` header is rejected. |
 
 ## 3. Apply the schema from your deploy job (not the app)
@@ -269,7 +269,7 @@ reference below in place of a locally-built tag.
       -e DataProtection__KeyRingPath=/keyring \
       -e ECLIPSVAULT_LICENSE="EVLIC1.…" \
       -e ASPNETCORE_ENVIRONMENT=Production \
-      -e ForwardedHeaders__KnownProxies="10.0.0.2" \
+      -e ForwardedHeaders__KnownProxies__0="10.0.0.2" \
       -e AllowedHosts="vault.example.com" \
       -v /srv/eclipsvault/keyring:/keyring \
       -p 8080:8080 \

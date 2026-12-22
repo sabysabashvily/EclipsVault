@@ -9,6 +9,7 @@ using EclipsVault.Infrastructure.Security.Licensing;
 using EclipsVault.Infrastructure.Workers;
 using EclipsVault.Web.Authentication;
 using EclipsVault.Web.Authorization;
+using EclipsVault.Web.Extensions;
 using EclipsVault.Web.Hosting;
 using EclipsVault.Web.Middleware;
 using EclipsVault.Web.Security;
@@ -16,7 +17,6 @@ using EclipsVault.Web.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Serilog;
@@ -202,20 +202,7 @@ try
     // ABAC trusted-network check, and the audit SourceIp — would see the proxy's address
     // instead of the caller's. Forwarded headers are honoured ONLY from explicitly
     // configured proxies; with none configured the socket address is used (safe default).
-    builder.Services.Configure<ForwardedHeadersOptions>(options =>
-    {
-        options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-        options.ForwardLimit = builder.Configuration.GetValue<int?>("ForwardedHeaders:ForwardLimit") ?? 1;
-        options.KnownProxies.Clear();
-        options.KnownIPNetworks.Clear();
-        foreach (var proxy in builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [])
-        {
-            if (System.Net.IPAddress.TryParse(proxy, out var ip))
-            {
-                options.KnownProxies.Add(ip);
-            }
-        }
-    });
+    builder.Services.Configure<ForwardedHeadersOptions>(options => options.TrustConfiguredProxies(builder.Configuration));
 
     builder.Services.AddControllers(options =>
     {
