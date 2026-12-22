@@ -220,7 +220,7 @@ on every replica. Use matching `Redis:InstanceName` and `Redis:SessionIncarnatio
 so that the replicas share the same keys. Also use matching `AuthThrottle:PermitLimit` and
 `AuthThrottle:WindowSeconds` values, and keep the replicas' clocks synchronized. Each replica
 works out the current rate-limit window from its own clock and applies its own limit, so a
-difference gives callers extra attempts.
+difference can give callers extra attempts.
 
 - **Session revocations and the signed-in device registry** let users sign out of one device or all devices across replicas.
 - **IP blocks and authentication rate limits** apply across the cluster. With matching settings, switching replicas gives a caller no extra attempts.
