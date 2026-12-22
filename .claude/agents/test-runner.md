@@ -2,7 +2,7 @@
 name: test-runner
 description: Builds and tests EclipsVault and reports only what failed. Use for "run the tests", "does it build", or "run the suite N times". Never edits code.
 tools: Bash, Read, Grep, Glob
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 ---
 
