@@ -354,9 +354,14 @@ the proxies you list. An install behind an unlisted proxy that worked before sto
 page answers with an error because the vault no longer sees HTTPS, and every user shares the proxy's
 address for sign-in throttling, blocks, network rules and audit entries.
 
+**An install used only through API keys may show no error.** If the unlisted proxy has a private address,
+which the default `Abac:TrustedIpCidrs` includes, every caller then counts as coming from a trusted
+network. An API key limited to certain addresses is checked against the proxy's address, so it either
+stops working or works for everyone behind the proxy.
+
 - **Behind a reverse proxy or load balancer:** set `ForwardedHeaders__KnownProxies__0` to the IP address
-  the proxy connects from, `__1` to the next one, and so on. With more than one proxy in a chain, also set
-  `ForwardedHeaders__ForwardLimit` to their number.
+  the proxy connects from, `__1` to the next one, and so on. With more than one proxy in a chain, list
+  every one and also set `ForwardedHeaders__ForwardLimit` to their number.
 - **Only IP addresses work.** Replace a host name or a CIDR range with each proxy's address. Any other
   value now stops the vault at startup, and the log names the setting and the value.
 - **`ForwardedHeaders__KnownProxies` as a single value**, as this guide used to show, had no effect before.
