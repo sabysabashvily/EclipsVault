@@ -216,8 +216,8 @@ New secrets are then sealed with the Vault-held key (visible as `KekId = vault:e
 
 For a single node, the vault keeps the following state in memory by default. For multiple
 replicas, set `Redis:Enabled=true` and point `Redis:Configuration` at the same Redis instance
-on every replica, including the same logical database. Give every replica the same configuration.
-A mismatch in any of these weakens the shared protection:
+on every replica, including the same logical database. Give every replica the same configuration,
+except where its proxies differ. A mismatch in any of these can weaken the shared protection:
 
 - **`Redis:InstanceName` and `Redis:SessionIncarnation`** are part of the shared keys.
 - **`AuthThrottle:PermitLimit` and `AuthThrottle:WindowSeconds`** set the sign-in budget. Each
@@ -225,6 +225,10 @@ A mismatch in any of these weakens the shared protection:
   clocks synchronized too. A difference can give callers extra attempts.
 - **`IntrusionResponse:BlockSurroundingRange`** decides whether a block covers one address or its
   surrounding range. With different values, one replica can miss a block that another one set.
+- **`ForwardedHeaders:KnownProxies` and `ForwardedHeaders:ForwardLimit`** decide which address each
+  replica sees for a caller. Every replica must resolve the same caller to the same address. If
+  replicas sit behind different proxies, these values may have to differ to achieve that. See
+  **Real client IP behind a proxy** under [Security architecture](#security-architecture).
 
 The replicas then share this state:
 
@@ -240,7 +244,7 @@ For local development, the [development settings template](EclipsVault.Web/appse
 includes the connection string for the Redis container. With those settings in place, add
 `Redis__Enabled=true` alongside the database variables in [Run it](#run-it).
 
-The design keeps the per-request checks cheap: revocation is a single keyed lookup, and because the blacklist keys each block by the offending address's canonical range (`NetworkRules.ToBlockRange` — the exact host by default, or its /24 or /64 when `IntrusionResponse:BlockSurroundingRange` is on), "is this IP blocked?" is one O(1) key lookup rather than a scan of every block. Verified end-to-end against a real Redis: a revoked session's cookie is rejected across a **full app restart** (in-process state would forget it), and an independent Redis client sees the shared envelope appear on reveal and disappear on rotate. Blocks persist (AOF) across restarts; an account's revocation version expires after `Redis:RevocationRetentionHours` unused (longer than any session), and an expired one refuses the sessions that carried it. Redis must run with `maxmemory-policy noeviction`, so an evicted device sign-out cannot let that device's cookie back in; the vault refuses to start otherwise. Restoring Redis from a copy needs the recovery gate in [`docs/BACKUP_AND_RECOVERY.md`](docs/BACKUP_AND_RECOVERY.md#restoring-redis-multi-node-deployments). With `Redis:Enabled=false` (the default) nothing changes and no Redis is required.
+The design keeps the per-request checks cheap: revocation is a single keyed lookup, and because the blacklist keys each block by the offending address's canonical range (`NetworkRules.ToBlockRange` — the exact host by default, or its /24 or /64 when `IntrusionResponse:BlockSurroundingRange` is on; a loopback address is always blocked exactly), "is this IP blocked?" is one O(1) key lookup rather than a scan of every block. Verified end-to-end against a real Redis: a revoked session's cookie is rejected across a **full app restart** (in-process state would forget it), and an independent Redis client sees the shared envelope appear on reveal and disappear on rotate. Blocks persist (AOF) across restarts; an account's revocation version expires after `Redis:RevocationRetentionHours` unused (longer than any session), and an expired one refuses the sessions that carried it. Redis must run with `maxmemory-policy noeviction`, so an evicted device sign-out cannot let that device's cookie back in; the vault refuses to start otherwise. Restoring Redis from a copy needs the recovery gate in [`docs/BACKUP_AND_RECOVERY.md`](docs/BACKUP_AND_RECOVERY.md#restoring-redis-multi-node-deployments). With `Redis:Enabled=false` (the default) nothing changes and no Redis is required.
 
 ## The app
 
