@@ -26,8 +26,8 @@ EclipsVault.slnx                  # modern XML solution format
 │       └── DataExport/           #     personal-data export (self-scoped, metadata-only)
 ├── EclipsVault.Infrastructure/   # Implements Core interfaces.
 │   ├── Persistence/              #   EF Core 10 DbContext, Fluent API Configurations/,
-│   │                             #     Repositories/, audit SaveChangesInterceptor,
-│   │                             #     Migrations/ (schema source of truth), seeder
+│   │                             #     Repositories/, Interceptors/, seeder
+│   ├── Migrations/               #   SQL Server migrations
 │   ├── Security/                 #   grouped into subfolders:
 │   │     ├── Cryptography/       #     Argon2id, AES-256-GCM envelope crypto + KEK, TOTP,
 │   │     │                       #       API-key factory, audit checkpoint signer
@@ -40,13 +40,19 @@ EclipsVault.slnx                  # modern XML solution format
 │   ├── Media/                    #   SkiaSharp avatar processor
 │   ├── Caching/                  #   envelope cache (in-memory AND Redis variants)
 │   ├── Logging/ · Workers/
+├── EclipsVault.Migrations.Postgres/ # PostgreSQL migrations
+├── EclipsVault.UiApiDocument/    # Generates the OpenAPI document for the Angular client.
 ├── EclipsVault.Web/              # Composition root. Thin controllers, ViewModels,
-│   ├── Authorization/ · Middleware/ · Services/ · Extensions/
+│   └── Authorization/ · Middleware/ · Services/ · Extensions/
 ├── EclipsVault.AuditVerifier/    # Standalone console tool. Verifies an exported audit
 │                                 #   bundle offline — references Core only, no app/DB.
-└── EclipsVault.Tests/            # xUnit. Pure-Core invariants: ABAC decision matrix,
-                                  #   audit hash-chain, bundle verifier, recovery codes, crypto
+├── EclipsVault.LicenseForge/     # Offline tool for issuing signed licences.
+├── EclipsVault.Tests/            # Unit tests for ABAC, auditing, recovery codes and more.
+└── EclipsVault.IntegrationTests/ # Exercises the vault against real services in Docker.
 ```
+
+The [Angular UI](EclipsVault.AngularUi/) builds separately from the .NET solution. The
+[local setup instructions](#run-it) build it before starting the web server.
 
 Dependency rule: `Web → Infrastructure → Core`. Nothing ever points outward. Database entities never leave Infrastructure; controllers see DTOs; views see ViewModels.
 
@@ -96,6 +102,7 @@ is true. The scripts are for review, for a DBA, and for a manual install.
 ## Prerequisites
 
 - .NET 10 SDK
+- Node.js with npm for the Angular UI. Use the version in [`EclipsVault.AngularUi/.nvmrc`](EclipsVault.AngularUi/.nvmrc).
 - Docker with Compose v2 (`docker compose`), for the dependencies below
 - Trusted dev cert: `dotnet dev-certs https --trust` (recommended)
 
@@ -106,7 +113,7 @@ command rather than mocked in-process:
 
 ```bash
 docker compose up -d --wait   # PostgreSQL + Vault + Mailpit + Redis + Keycloak; returns once all run and PostgreSQL is healthy
-(cd EclipsVault.AngularUi && npm ci && npm run build)   # the Angular UI's pages (Node: see its .nvmrc)
+(cd EclipsVault.AngularUi && npm ci --ignore-scripts && npm run build)
 Database__Provider=Postgres \
 ConnectionStrings__DefaultConnection="Host=localhost;Port=5432;Database=EclipsVaultUmbraDb;Username=eclipsvault;Password=dev-postgres-password" \
 dotnet run --project EclipsVault.Web
@@ -207,14 +214,37 @@ New secrets are then sealed with the Vault-held key (visible as `KekId = vault:e
 
 ### Horizontal scale-out (Redis)
 
-By construction the app holds three pieces of shared runtime state — the **session-revocation** kill switch, the intrusion **IP blacklist**, and the encrypted-**envelope cache**. On a single node these live in process memory. Set `Redis:Enabled=true` and they move behind the same Core interfaces into **Redis**, so the app can run as multiple replicas behind a load balancer: a revocation or block raised on one node is honoured by all of them, and a write on one node evicts the cached envelope everywhere.
+For a single node, the vault keeps the following state in memory by default. For multiple
+replicas, set `Redis:Enabled=true` and point `Redis:Configuration` at the same Redis instance
+on every replica, including the same logical database. Give every replica the same configuration,
+except where its proxies differ. A mismatch in any of these can weaken the shared protection:
 
-```bash
-docker compose up -d          # includes Redis on :6379
-Redis__Enabled=true dotnet run --project EclipsVault.Web
-```
+- **`Redis:InstanceName` and `Redis:SessionIncarnation`** are part of the shared keys.
+- **`AuthThrottle:PermitLimit` and `AuthThrottle:WindowSeconds`** set the sign-in budget. Each
+  replica applies its own limit and finds the current window from its own clock, so keep the
+  clocks synchronized too. A difference can give callers extra attempts.
+- **`IntrusionResponse:BlockSurroundingRange`** decides whether a block covers one address or its
+  surrounding range. With different values, one replica can miss a block that another one set.
+- **`ForwardedHeaders:KnownProxies` and `ForwardedHeaders:ForwardLimit`** decide which address each
+  replica sees for a caller. Every replica must resolve the same caller to the same address. If
+  replicas sit behind different proxies, these values may have to differ to achieve that. See
+  **Real client IP behind a proxy** under [Security architecture](#security-architecture).
 
-The design keeps the per-request checks cheap: revocation is a single keyed lookup, and because the blacklist keys each block by the offending address's canonical range (`NetworkRules.ToBlockRange` — /24, /64, or an exact loopback host), "is this IP blocked?" is one O(1) key lookup rather than a scan of every block. Verified end-to-end against a real Redis: a revoked session's cookie is rejected across a **full app restart** (in-process state would forget it), and an independent Redis client sees the shared envelope appear on reveal and disappear on rotate. Blocks persist (AOF) across restarts; an account's revocation version expires after `Redis:RevocationRetentionHours` unused (longer than any session), and an expired one refuses the sessions that carried it. Redis must run with `maxmemory-policy noeviction`, so an evicted device sign-out cannot let that device's cookie back in; the vault refuses to start otherwise. Restoring Redis from a copy needs the recovery gate in [`docs/BACKUP_AND_RECOVERY.md`](docs/BACKUP_AND_RECOVERY.md#restoring-redis-multi-node-deployments). With `Redis:Enabled=false` (the default) nothing changes and no Redis is required.
+The replicas then share this state:
+
+- **Session revocations and the signed-in device registry** let users sign out of one device or all devices across replicas.
+- **IP blocks and authentication rate limits** apply across the cluster. With matching settings, switching replicas gives a caller no extra attempts.
+- **Pending passkey sign-in challenges** can be consumed only once. **Enable session affinity**
+  on the load balancer so the same replica handles both steps of a passkey sign-in.
+  Redis stores the challenge, but each replica keeps the ASP.NET session ID used to look it up
+  in local memory. If another replica receives the second request, sign-in times out.
+- **The encrypted envelope cache** lets a write on one replica invalidate the cached envelope for all replicas.
+
+For local development, the [development settings template](EclipsVault.Web/appsettings.Development.json.template)
+includes the connection string for the Redis container. With those settings in place, add
+`Redis__Enabled=true` alongside the database variables in [Run it](#run-it).
+
+The design keeps the per-request checks cheap: revocation is a single keyed lookup, and because the blacklist keys each block by the offending address's canonical range (`NetworkRules.ToBlockRange` — the exact host by default, or its /24 or /64 when `IntrusionResponse:BlockSurroundingRange` is on; a loopback address is always blocked exactly), "is this IP blocked?" is one O(1) key lookup rather than a scan of every block. Verified end-to-end against a real Redis: a revoked session's cookie is rejected across a **full app restart** (in-process state would forget it), and an independent Redis client sees the shared envelope appear on reveal and disappear on rotate. Blocks persist (AOF) across restarts; an account's revocation version expires after `Redis:RevocationRetentionHours` unused (longer than any session), and an expired one refuses the sessions that carried it. Redis must run with `maxmemory-policy noeviction`, so an evicted device sign-out cannot let that device's cookie back in; the vault refuses to start otherwise. Restoring Redis from a copy needs the recovery gate in [`docs/BACKUP_AND_RECOVERY.md`](docs/BACKUP_AND_RECOVERY.md#restoring-redis-multi-node-deployments). With `Redis:Enabled=false` (the default) nothing changes and no Redis is required.
 
 ## The app
 
@@ -341,7 +371,7 @@ The mechanisms above are the *what*. These documents are the *boundary* and the 
 
 - **Cloud KMS** — implement `ICryptoEngine`, register it in `CryptoEngineFactory`, set `Crypto:Engine`. The `VaultTransit` engine is the reference implementation; an AWS KMS or Azure Key Vault engine follows the same shape (wrap/unwrap the DEK via the provider's SDK).
 - **Passkey relying party** — the WebAuthn ceremonies live behind the Core `IPasskeyService` port (implemented in `Infrastructure/Security/WebAuthn`); a managed FIDO2 service could replace the built-in verifier without touching the domain, controllers, or views.
-- **Multi-node** — set `Redis:Enabled=true` to back the IP blacklist, session revocation, and envelope cache with Redis (see [Horizontal scale-out](#horizontal-scale-out-redis)); the `Redis*`/`InMemory*` pairs implement the same Core interfaces, so adding another distributed store (e.g. the rate-limiter partition) is the same swap.
+- **Multi-node** — configure [shared state in Redis](#horizontal-scale-out-redis) on every replica.
 - **Migrations** — schema is managed by EF Core Migrations, one set per database (`EclipsVault.Migrations.Postgres` and `EclipsVault.Infrastructure/Migrations/`). Development applies them on startup; anywhere else a deploy job does (see [Solution layout](#solution-layout) and [`docs/INSTALL.md`](docs/INSTALL.md) §3).
 
 ## Proposed roadmap
@@ -390,7 +420,7 @@ Shipped so far — both built on the existing seams and each verified end-to-end
 - ✅ **Reproducible builds** — central package management with pinned versions + committed lockfiles; warnings-as-errors quality gate.
 - ✅ **Timezone-aware access window**, throttled API-key last-used writes, and a shared audit-writer extension (dedupe).
 - ✅ **No N+1 across the secrets list** — enumerating secrets runs each row through the real ABAC handler (so the list can never drift from what a read enforces), but the handler was issuing a per-row `SecretGrants` lookup for *every* candidate — an explicit grant only ever lifts the project rule, yet the query ran even for rows the caller could already see. Measured on a 42-secret list: **42 grant queries per page load**. The handler now decides without a grant first and consults the engine itself — not a second copy of the project rule — for whether a grant *could* change the outcome, querying the database only for the rows where it is decisive (cross-project, otherwise-allowed). Re-measured: **0 grant queries** for a same-project list, one query only per genuinely grant-relevant row, and the request-invariant environmental snapshot (network trust, production window) is memoised once per request instead of recomputed per row. Verified live end-to-end, including that a real cross-project grant still makes its secret visible.
-- ✅ **Distributed state for horizontal scale-out (Redis)** — the three pieces of shared runtime state (session revocation, the intrusion IP blacklist, the encrypted-envelope cache) can now live in **Redis** behind their existing Core interfaces, so the app runs as multiple replicas: a revocation or block on one node is enforced on all, and a write evicts the cached envelope everywhere. The async interfaces are backed by either `Redis*` or `InMemory*` implementations selected by `Redis:Enabled`; the blacklist keys each block by its canonical range so the hot-path check stays a single O(1) lookup. Verified end-to-end against a real Redis, including a revoked cookie staying dead across a full app restart. See [Horizontal scale-out](#horizontal-scale-out-redis).
+- ✅ **Distributed state for horizontal scale-out (Redis)** — replicas share [runtime state through Redis](#horizontal-scale-out-redis). A revoked cookie stays invalid across an app restart.
 
 **Toward production — bigger initiatives** (need infrastructure or are multi-week features, best sequenced one at a time):
 
@@ -400,9 +430,12 @@ Shipped so far — both built on the existing seams and each verified end-to-end
 
   Verified on a real two-replica deployment: two instances against one database, 50 concurrent audited writes fired at both at once — 50/50 succeeded, the head advanced by exactly 50, and the chain came out with 0 duplicate sequences, 0 gaps, 0 unchained rows and 0 broken links. Both replicas independently reported *chain intact* from their own **Verify integrity** page.
 
-- ✅ **Shared auth throttle — the last piece of single-node state.** The built-in rate limiter partitions in memory, so every replica granted the *same caller* its own full budget: scaling out silently multiplied what an attacker was allowed to try. The budget now lives behind an `IAuthThrottle` port with in-memory and Redis implementations, selected by the same `Redis:Enabled` switch as the other three stores. Redis `INCR` is the arbiter, so two nodes cannot each read a count and both decide they're within budget; only the attempt that creates a counter sets its expiry, so a steady stream can't push the window along forever. A refused attempt still spends a permit, so hammering can't walk the counter back under the limit.
+- ✅ **Shared authentication rate limits** — with in-memory counters, each replica gives the same IP address a separate budget. With `Redis:Enabled=true` and [matching settings](#horizontal-scale-out-redis), all replicas count attempts against one budget per IP address. Redis increments the counter atomically. Only the first attempt sets the expiry, so later attempts cannot extend the window. Refused attempts still count.
 
-  It replaces ASP.NET's limiter with an async MVC filter on `AccountController`: `System.Threading.RateLimiting`'s partitions are per-process by design and its acquire path is synchronous, so a distributed counter can't plug into it. The filter meters only the unsafe methods — the POSTs that submit a password, TOTP, recovery code, or passkey assertion — and lets idempotent GETs (the sign-in forms, the SSO callback) through unmetered: those test no caller-supplied secret, so they are not the brute-force surface, and metering them would let one office behind a single NAT address `429` its own users on ordinary page loads. A Redis outage refuses authentication rather than waving it through unmetered — the throttle damps the *rate* of guessing, while per-account lockout (persisted, already shared) bounds the *number*.
+  The vault applies `AuthThrottleFilter` to `AccountController` and selected UI API endpoints.
+  Loading the sign-in page, returning from SSO and signing out do not spend the budget.
+  If Redis becomes unavailable, the vault refuses requests that require a rate-limit check.
+  The database tracks account lockouts separately.
 
   Measured on two replicas against one Redis, budget of 5: **Redis off — node A granted 5 and node B granted 5, so one caller got 10.** **Redis on — node A spent the shared 5, and node B refused all five with 429.** Exactly the budget, no matter how many replicas.
 
