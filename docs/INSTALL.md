@@ -134,7 +134,7 @@ and restore, not just a new image.
 | `DynamicSecrets__PostgresTargetConnectionString` | **Only if you use dynamic secrets or managed rotation on PostgreSQL.** The PostgreSQL database whose login roles the vault mints or rotates — see the same section. Also separate from `ConnectionStrings__DefaultConnection`. |
 | `ECLIPSVAULT_LICENSE` | Your license token (or place it in a `license.key` file in the content root). |
 | `ASPNETCORE_ENVIRONMENT` | Must be `Production` (anything other than `Development` disables dev seeding and fallbacks). |
-| `ForwardedHeaders__KnownProxies` | The IP(s) of your reverse proxy, so the real client IP is trusted for rate limiting, the IP blacklist, ABAC network rules, and audit. |
+| `ForwardedHeaders__KnownProxies__0`, `__1`, … | The IP address of each reverse proxy in front of the vault. Only these may state the client's address and that the connection used HTTPS. Without any, the vault ignores both headers and treats the connecting address as the client, so behind a proxy every user looks like the proxy. A value that is not an IP address stops the vault from starting. |
 | `AllowedHosts` | Your vault's hostname(s), so a spoofed `Host` header is rejected. |
 
 ## 3. Apply the schema from your deploy job (not the app)
@@ -269,7 +269,7 @@ reference below in place of a locally-built tag.
       -e DataProtection__KeyRingPath=/keyring \
       -e ECLIPSVAULT_LICENSE="EVLIC1.…" \
       -e ASPNETCORE_ENVIRONMENT=Production \
-      -e ForwardedHeaders__KnownProxies="10.0.0.2" \
+      -e ForwardedHeaders__KnownProxies__0="10.0.0.2" \
       -e AllowedHosts="vault.example.com" \
       -v /srv/eclipsvault/keyring:/keyring \
       -p 8080:8080 \
@@ -345,3 +345,25 @@ as it is:
 Choosing the other engine would read that connection string as the wrong database. The migration
 command is unchanged: it follows `ECLIPSVAULT_DESIGN_PROVIDER`, and an unset value there still
 targets SQL Server.
+
+## 10. Upgrading to 2.0.1
+
+**Check your proxy setting before you upgrade.** Earlier releases believed any caller's
+`X-Forwarded-For` and `X-Forwarded-Proto` when no proxy was listed. From 2.0.1 the vault believes only
+the proxies you list. An install behind an unlisted proxy that worked before stops working: the sign-in
+page answers with an error because the vault no longer sees HTTPS, and every user shares the proxy's
+address for sign-in throttling, blocks, network rules and audit entries.
+
+**An install used only through API keys may show no error.** If the unlisted proxy has a private address,
+which the default `Abac:TrustedIpCidrs` includes, every caller then counts as coming from a trusted
+network. An API key limited to certain addresses is checked against the proxy's address, so it either
+stops working or works for everyone behind the proxy.
+
+- **Behind a reverse proxy or load balancer:** set `ForwardedHeaders__KnownProxies__0` to the IP address
+  the proxy connects from, `__1` to the next one, and so on. With more than one proxy in a chain, list
+  every one and also set `ForwardedHeaders__ForwardLimit` to their number.
+- **Only IP addresses work.** Replace a host name or a CIDR range with each proxy's address. Any other
+  value now stops the vault at startup, and the log names the setting and the value.
+- **`ForwardedHeaders__KnownProxies` as a single value**, as this guide used to show, had no effect before.
+  It works from 2.0.1, also with several addresses separated by commas.
+- **The reference deployment in `deploy/production`** already lists its proxy and needs no change.
